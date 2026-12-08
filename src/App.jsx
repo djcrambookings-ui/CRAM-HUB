@@ -1,4 +1,4 @@
-import { useState, useCallback, useEffect } from "react";
+import { useState, useCallback, useEffect, useRef } from "react";
 import { supabase } from "./supabaseClient";
 import {
   listClients, saveClient, deleteClient,
@@ -692,7 +692,7 @@ function Dashboard({clients,invoices,djs,setTab,onTabClick}){
 }
 
 // -- CRM -----------------------------------------------------------
-function ClientDetail({c,onEdit,onCreateInvoice,onDelete,onBack,allEnquiries,onLinkEnquiry}){
+function ClientDetail({c,onEdit,onCreateInvoice,onDelete,onBack,allEnquiries,onLinkEnquiry,creating}){
   const [showCompose,setShowCompose]=useState(false);
   const [subject,setSubject]=useState("");
   const [body,setBody]=useState("");
@@ -763,7 +763,7 @@ function ClientDetail({c,onEdit,onCreateInvoice,onDelete,onBack,allEnquiries,onL
       <Card style={{marginTop:12}}><h4 style={{fontSize:11,fontWeight:700,color:C.muted,textTransform:"uppercase",letterSpacing:1,marginBottom:8}}>Notes</h4><p style={{fontSize:13,lineHeight:1.7}}>{c.notes||"No notes."}</p></Card>
       <div style={{display:"flex",gap:10,marginTop:14,flexWrap:"wrap"}}>
         <Btn onClick={onEdit}>{"✏️"} Edit</Btn>
-        <Btn variant="green" onClick={onCreateInvoice}>{"🧾"} Create Invoice</Btn>
+        <Btn variant="green" onClick={onCreateInvoice} disabled={creating}>{"🧾"} {creating?"Creating\u2026":"Create Invoice"}</Btn>
         {c.email&&<Btn onClick={()=>{setShowCompose(v=>!v);setSendStatus(null);}} style={{background:showCompose?C.gold+"33":C.surface,border:`1px solid ${showCompose?C.gold:C.border}`,color:showCompose?C.gold:C.text}}>{"✉️"} Email Client</Btn>}
         <Btn variant="danger" onClick={onDelete}>Delete</Btn>
       </div>
@@ -926,11 +926,15 @@ function CRM({clients,onSaveClient,onDeleteClient,onCreateInvoice,setTab,enquiri
     catch(e){alert("Couldn't delete client: "+(e.message||e));}
     setBusy(false);
   };
+  const creatingRef=useRef(false); // blocks repeat clicks making duplicate invoices
   const createInvoice=async client=>{
+    if(creatingRef.current)return;
     const inv={client:client.name,clientEmail:client.email||"",clientPhone:client.phone||"",clientABN:client.abn||"",date:new Date().toISOString().split("T")[0],due:"",items:[{catalogueLabel:"",desc:"",qty:1,rate:""}],status:"Draft",notes:"50% deposit due on acceptance. Balance due 7 days prior to event.",paymentRef:""};
+    creatingRef.current=true;
     setBusy(true);
     try{const saved=await onCreateInvoice(inv);PENDING_INVOICE=saved.id;setTab("invoices");}
     catch(e){alert("Couldn't create invoice: "+(e.message||e));}
+    creatingRef.current=false;
     setBusy(false);
   };
   if(view==="edit"||view==="new")return(
@@ -971,7 +975,7 @@ function CRM({clients,onSaveClient,onDeleteClient,onCreateInvoice,setTab,enquiri
   if(view==="detail"&&sel){
     const c=clients.find(x=>x.id===sel.id)||sel;
     const pct=c.value>0?Math.round((c.paid/c.value)*100):0;
-    return <ClientDetail c={c} onEdit={()=>openEdit(c)} onCreateInvoice={()=>createInvoice(c)} onDelete={()=>del(c)} onBack={()=>{setView("list");setSel(null);}} allEnquiries={enquiries} onLinkEnquiry={onLinkEnquiry}/>;
+    return <ClientDetail c={c} onEdit={()=>openEdit(c)} onCreateInvoice={()=>createInvoice(c)} creating={busy} onDelete={()=>del(c)} onBack={()=>{setView("list");setSel(null);}} allEnquiries={enquiries} onLinkEnquiry={onLinkEnquiry}/>;
   }
   return(
     <div style={{animation:"slideIn 0.3s ease"}}>
@@ -1011,7 +1015,7 @@ function CRM({clients,onSaveClient,onDeleteClient,onCreateInvoice,setTab,enquiri
                   <div style={{fontSize:20,fontFamily:"Bebas Neue,sans-serif",color:C.gold}}>{fmt$(c.value)}</div>
                   <div style={{display:"flex",gap:5,flexWrap:"wrap"}}>
                     <button onClick={()=>openEdit(c)} style={{background:C.gold+"22",color:C.gold,border:"none",borderRadius:6,padding:"4px 9px",fontSize:11,cursor:"pointer",fontWeight:600}}>{"\u270F"}{"\uFE0F"} Edit</button>
-                    <button onClick={()=>createInvoice(c)} style={{background:C.green+"22",color:C.green,border:"none",borderRadius:6,padding:"4px 9px",fontSize:11,cursor:"pointer",fontWeight:600}}>{"\uD83E\uDDFE"} Invoice</button>
+                    <button onClick={()=>createInvoice(c)} disabled={busy} style={{background:C.green+"22",color:C.green,border:"none",borderRadius:6,padding:"4px 9px",fontSize:11,cursor:"pointer",fontWeight:600,opacity:busy?0.5:1}}>{"\uD83E\uDDFE"} Invoice</button>
                     <button onClick={()=>{setSel(c);setView("detail");}} style={{background:C.surface,color:C.muted,border:`1px solid ${C.border}`,borderRadius:6,padding:"4px 9px",fontSize:11,cursor:"pointer"}}>View</button>
                   </div>
                 </div>
@@ -1042,21 +1046,22 @@ function Invoices({clients,invoices,biz,onSaveInvoice,onDeleteInvoice,onSetInvoi
   const openNew=()=>{setEditing(null);setForm(blankForm);setView("form");};
   const openEdit=inv=>{setEditing(inv.id);setForm({...getForm(inv),invoiceId:inv.id});setView("form");};
   const [busy,setBusy]=useState(false);
+  const savingRef=useRef(false); // blocks repeat clicks making duplicate invoices
   const save=async()=>{
-    if(!form.client)return;
+    if(!form.client||savingRef.current)return;
     let inv;
     if(editing){
       const existing=invoices.find(i=>i.id===editing)||{};
       const newId=form.invoiceId||editing;
       inv={...existing,...form,id:newId,items:form.items};
-      // If the number changed, delete the old record and save under new id
-      if(newId!==editing){inv._oldId=editing;}
     }else{
       inv={...form,id:form.invoiceId||nextInvoiceNo(invoices,biz),items:form.items};
     }
+    savingRef.current=true;
     setBusy(true);
     try{await onSaveInvoice(inv);setView("list");setEditing(null);}
     catch(e){alert("Couldn't save invoice: "+(e.message||e));}
+    savingRef.current=false;
     setBusy(false);
   };
   const [pdfOpen, setPdfOpen] = useState(false);
@@ -1136,7 +1141,7 @@ function Invoices({clients,invoices,biz,onSaveInvoice,onDeleteInvoice,onSetInvoi
         <textarea rows={2} value={form.notes||""} onChange={e=>setForm({...form,notes:e.target.value})} placeholder="e.g. 50% deposit due on acceptance. Balance due 7 days prior to event." style={{marginTop:8}}/>
       </Card>
       <div style={{display:"flex",gap:10,flexWrap:"wrap"}}>
-        <Btn onClick={save} disabled={!form.client}>{"\uD83D\uDCBE"} Save Invoice</Btn>
+        <Btn onClick={save} disabled={!form.client||busy}>{"\uD83D\uDCBE"} {busy?"Saving\u2026":"Save Invoice"}</Btn>
         <Btn variant="ghost" onClick={()=>{setView("list");setEditing(null);}}>Cancel</Btn>
       </div>
     </div>
@@ -2547,16 +2552,10 @@ export default function App(){
     return saved;
   };
   const onSaveInvoice=async inv=>{
-    const oldId=inv._oldId;
-    const {_oldId,...cleanInv}=inv;
-    const saved=await saveInvoice(cleanInv);
-    if(oldId&&oldId!==saved.id){
-      // Renamed: delete old record, add new one
-      try{await deleteInvoice({id:oldId});}catch(e){/* best effort */}
-      setInvoices(prev=>[...prev.filter(x=>x.id!==oldId&&x.id!==saved.id),saved]);
-    }else{
-      setInvoices(prev=>prev.some(x=>x.id===saved.id)?prev.map(x=>x.id===saved.id?saved:x):[...prev,saved]);
-    }
+    const saved=await saveInvoice(inv);
+    // Renumbering updates the same database row, so nothing needs deleting.
+    // Match on the database id so other invoices with the same number are left alone.
+    setInvoices(prev=>prev.some(x=>x._dbid===saved._dbid)?prev.map(x=>x._dbid===saved._dbid?saved:x):[...prev,saved]);
     return saved;
   };
   const onDeleteInvoice=async inv=>{await deleteInvoice(inv);setInvoices(prev=>prev.filter(x=>x.id!==inv.id));};
